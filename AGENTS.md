@@ -150,6 +150,16 @@ For every new feature:
    - For tests with no meaningful setup, use `// Given` with a blank line or a comment explaining why there is none.
 3. **Run tests:** `./mvnw test`
 
+### 2. Commits
+
+One commit per logical change: a fix, a feature, a refactor or a docs update never share a commit.
+Follow-ups on an open PR (review feedback, fixes, typos) are squashed into the commit they amend, not pushed
+as extra "address review" commits.
+
+The repository rebase-merges, so every commit on the PR branch lands on main as-is. Bring follow-ups in by
+rebase, not by new commits: `git commit --fixup <sha>`, then `git rebase -i --autosquash origin/main`, then
+`git push --force-with-lease`.
+
 ### 3. Javadoc
 
 Every public method must have complete Javadoc. The build enforces this via

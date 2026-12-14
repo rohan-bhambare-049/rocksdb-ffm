@@ -5,6 +5,7 @@ import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 
@@ -47,6 +48,22 @@ public final class Options extends NativeObject {
     /// `unsigned char rocksdb_options_get_create_if_missing(rocksdb_options_t*);`
     private static final MethodHandle MH_GET_CREATE_IF_MISSING = NativeLibrary.downcall(
         "rocksdb_options_get_create_if_missing", FunctionDescriptor.of(ValueLayout.JAVA_BYTE, ValueLayout.ADDRESS)
+    );
+    /// `void rocksdb_options_set_ttl(rocksdb_options_t*, uint64_t);`
+    private static final MethodHandle MH_SET_TTL = NativeLibrary.downcall(
+        "rocksdb_options_set_ttl", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)
+    );
+    /// `uint64_t rocksdb_options_get_ttl(rocksdb_options_t*);`
+    private static final MethodHandle MH_GET_TTL = NativeLibrary.downcall(
+        "rocksdb_options_get_ttl", FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)
+    );
+    /// `void rocksdb_options_set_periodic_compaction_seconds(rocksdb_options_t*, uint64_t);`
+    private static final MethodHandle MH_SET_PERIODIC_COMPACTION_SECONDS = NativeLibrary.downcall(
+        "rocksdb_options_set_periodic_compaction_seconds", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG)
+    );
+    /// `uint64_t rocksdb_options_get_periodic_compaction_seconds(rocksdb_options_t*);`
+    private static final MethodHandle MH_GET_PERIODIC_COMPACTION_SECONDS = NativeLibrary.downcall(
+        "rocksdb_options_get_periodic_compaction_seconds", FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)
     );
     /// `void rocksdb_options_set_max_successive_merges(rocksdb_options_t*, size_t);`
     private static final MethodHandle MH_SET_MAX_SUCCESSIVE_MERGES = NativeLibrary.downcall(
@@ -549,8 +566,36 @@ public final class Options extends NativeObject {
     /// [NativeObject#makeImmortal()]: never closed, and `close()` on it is a no-op.
     static final Options DEFAULTS = newOptions().makeImmortal();
 
+    /// The low 64 bits of `UINT64_MAX - 1`, RocksDB's "pick the default" sentinel for both
+    /// compaction-age options. The C type is unsigned, but the downcall carries those bits in a long.
+    private static final long ROCKSDB_DEFAULT_COMPACTION_AGE_SECONDS = -2L;
+
     private Options(MemorySegment ptr) {
         super(ptr);
+    }
+
+    private static long toCompactionAgeSeconds(Duration duration) {
+        if (duration == null) {
+            return ROCKSDB_DEFAULT_COMPACTION_AGE_SECONDS;
+        }
+        if (duration.isNegative()) {
+            throw new IllegalArgumentException("compaction age must not be negative: " + duration);
+        }
+        if (duration.getNano() != 0) {
+            throw new IllegalArgumentException("compaction age must be a whole number of seconds: " + duration);
+        }
+        return duration.getSeconds();
+    }
+
+    private static Duration fromCompactionAgeSeconds(long seconds) {
+        if (seconds == ROCKSDB_DEFAULT_COMPACTION_AGE_SECONDS) {
+            return null;
+        }
+        if (seconds < 0) {
+            throw new IllegalStateException(
+                "native compaction age is outside Duration's non-negative range: " + Long.toUnsignedString(seconds));
+        }
+        return Duration.ofSeconds(seconds);
     }
 
     /// Creates [Options] with RocksDB defaults.
@@ -627,6 +672,59 @@ public final class Options extends NativeObject {
     /// @return `true` if the DB is created on open when absent
     public boolean getCreateIfMissing() {
         return NativeFields.getBoolean(MH_GET_CREATE_IF_MISSING, ptr());
+    }
+
+    /// Sets the time-to-live used by compaction-driven expiry.
+    ///
+    /// In leveled compaction, files whose keys are all older than this duration are compacted;
+    /// in FIFO compaction, eligible files are deleted. [Duration#ZERO] disables expiry. `null`
+    /// restores RocksDB's special `UINT64_MAX - 1` value, which lets RocksDB pick its default.
+    /// The C API has one-second granularity, so sub-second and fractional-second durations are
+    /// rejected rather than silently rounded.
+    ///
+    /// @param ttl the compaction TTL, `Duration.ZERO` to disable it, or `null` for RocksDB's default
+    /// @return `this` for chaining
+    /// @throws IllegalArgumentException if `ttl` is negative or is not a whole number of seconds
+    public Options setTtl(Duration ttl) {
+        NativeFields.setLong(MH_SET_TTL, ptr(), toCompactionAgeSeconds(ttl));
+        return this;
+    }
+
+    /// Returns the compaction-driven TTL.
+    ///
+    /// @return the configured TTL, [Duration#ZERO] when disabled, or `null` when RocksDB's
+    ///         `UINT64_MAX - 1` default-selection sentinel is set
+    /// @throws IllegalStateException if the native value is `UINT64_MAX`, which has no exact
+    ///         [Duration] representation
+    public Duration getTtl() {
+        return fromCompactionAgeSeconds(NativeFields.getLong(MH_GET_TTL, ptr()));
+    }
+
+    /// Sets the age threshold at which files become eligible for periodic compaction.
+    ///
+    /// [Duration#ZERO] disables periodic compaction. `null` restores RocksDB's special
+    /// `UINT64_MAX - 1` value, which lets RocksDB pick its default. The C API has one-second
+    /// granularity, so sub-second and fractional-second durations are rejected rather than
+    /// silently rounded.
+    ///
+    /// @param periodicCompaction the file-age threshold, `Duration.ZERO` to disable it,
+    ///        or `null` for RocksDB's default
+    /// @return `this` for chaining
+    /// @throws IllegalArgumentException if the duration is negative or is not a whole number of seconds
+    public Options setPeriodicCompaction(Duration periodicCompaction) {
+        NativeFields.setLong(
+            MH_SET_PERIODIC_COMPACTION_SECONDS, ptr(), toCompactionAgeSeconds(periodicCompaction));
+        return this;
+    }
+
+    /// Returns the age threshold for periodic compaction.
+    ///
+    /// @return the configured threshold, [Duration#ZERO] when disabled, or `null` when RocksDB's
+    ///         `UINT64_MAX - 1` default-selection sentinel is set
+    /// @throws IllegalStateException if the native value is `UINT64_MAX`, which has no exact
+    ///         [Duration] representation
+    public Duration getPeriodicCompaction() {
+        return fromCompactionAgeSeconds(NativeFields.getLong(MH_GET_PERIODIC_COMPACTION_SECONDS, ptr()));
     }
 
     /// Maximum number of successive merge operands on a key in the memtable.
@@ -964,9 +1062,13 @@ public final class Options extends NativeObject {
 
     /// Number of levels in the LSM tree for this column family. Default: 7.
     ///
-    /// @param numLevels number of levels
+    /// @param numLevels number of levels, at least 1
     /// @return `this` for chaining
+    /// @throws IllegalArgumentException if `numLevels` is less than 1
     public Options setNumLevels(int numLevels) {
+        if (numLevels < 1) {
+            throw new IllegalArgumentException("numLevels must be at least 1: " + numLevels);
+        }
         NativeFields.setInt(MH_SET_NUM_LEVELS, ptr(), numLevels);
         return this;
     }
@@ -1040,9 +1142,15 @@ public final class Options extends NativeObject {
     /// entirely until compaction brings the count back down -- the write-stall "stop" condition
     /// reported via [EventNotifier#onStallConditionsChanged]. Default: 36.
     ///
-    /// @param numFiles number of level-0 files that stops writes
+    /// @param numFiles number of level-0 files that stops writes, at least 1
     /// @return `this` for chaining
+    /// @throws IllegalArgumentException if `numFiles` is less than 1
     public Options setLevel0StopWritesTrigger(int numFiles) {
+        if (numFiles < 1) {
+            // unlike the compaction and slowdown triggers, a stop trigger below 1 has no documented
+            // meaning: paired with negative ones, RocksDB keeps it and stops every write forever
+            throw new IllegalArgumentException("level0StopWritesTrigger must be at least 1: " + numFiles);
+        }
         NativeFields.setInt(MH_SET_LEVEL0_STOP_WRITES_TRIGGER, ptr(), numFiles);
         return this;
     }
@@ -1076,7 +1184,9 @@ public final class Options extends NativeObject {
     ///
     /// @param size target SST file size at level 1
     /// @return `this` for chaining
+    /// @throws IllegalArgumentException if `size` is zero
     public Options setTargetFileSizeBase(MemorySize size) {
+        requirePositive("targetFileSizeBase", size);
         NativeFields.setMemorySize(MH_SET_TARGET_FILE_SIZE_BASE, ptr(), size);
         return this;
     }
@@ -1093,7 +1203,9 @@ public final class Options extends NativeObject {
     ///
     /// @param size target total size for level 1
     /// @return `this` for chaining
+    /// @throws IllegalArgumentException if `size` is zero
     public Options setMaxBytesForLevelBase(MemorySize size) {
+        requirePositive("maxBytesForLevelBase", size);
         NativeFields.setMemorySize(MH_SET_MAX_BYTES_FOR_LEVEL_BASE, ptr(), size);
         return this;
     }
@@ -2129,5 +2241,12 @@ public final class Options extends NativeObject {
     @Override
     protected void tryClose(MemorySegment ptr) throws Throwable {
         MH_DESTROY.invokeExact(ptr);
+    }
+
+    private static void requirePositive(String field, MemorySize size) {
+        if (size.equals(MemorySize.ZERO)) {
+            // zero makes RocksDB's level sizing loop forever on the first flush
+            throw new IllegalArgumentException(field + " must be positive: " + size);
+        }
     }
 }
